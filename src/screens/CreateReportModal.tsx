@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
+
+import React, { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -9,10 +12,17 @@ import {
   Text,
   View,
 } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
 import { CategoryPicker } from '../components/form/CategoryPicker';
 import { FormInput } from '../components/form/FormInput';
 import { WatermarkPreview } from '../components/vault/WatermarkPreview';
+import { saveVaultFile } from '../services/storage/documentVault';
+import {
+  getCurrentGPSLocation,
+} from '../services/permissions/runtimePermissions';
 import { colors, radius, shadows, spacing, touchTarget, typography } from '../theme';
 import { ReportCategory } from '../types/ui';
 import { PhotoWatermark, ReportDraft } from '../types/vault';
@@ -23,46 +33,145 @@ export interface CreateReportModalProps {
   onSubmitReport: (draft: ReportDraft) => void;
 }
 
-/**
- * CreateReportModal — Modal Form Pembuatan Laporan Warga (Milestone 2)
- * Mengintegrasikan pengambilan foto dengan watermark koordinat & waktu otomatis.
- */
+interface GPSData {
+  latitude: number;
+  longitude: number;
+  locationLabel?: string;
+}
+
 export const CreateReportModal: React.FC<CreateReportModalProps> = ({
   visible,
   onClose,
   onSubmitReport,
 }) => {
   const insets = useSafeAreaInsets();
+
+  const cameraRef = useRef<CameraView | null>(null);
+  const [cameraPermission, requestCameraPermission] =
+    useCameraPermissions();
+
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<ReportCategory>('infrastructure');
+  const [category, setCategory] =
+    useState<ReportCategory>('infrastructure');
   const [description, setDescription] = useState('');
   const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [watermark, setWatermark] = useState<PhotoWatermark | null>(null);
+  const [watermark, setWatermark] =
+    useState<PhotoWatermark | null>(null);
   const [titleError, setTitleError] = useState('');
 
-  // Simulasi pengambilan foto kamera dengan watermark otomatis (SDG 11)
-  const handleSimulateCapturePhoto = () => {
-    // Simulasi gambar bukti lapangan
-    const simulatedUri =
-      'https://images.unsplash.com/photo-1515162816999-a0c47dc192f7?w=600&auto=format&fit=crop&q=80';
-    
-    // Watermark otomatis berdasarkan posisi saat ini
-    const simulatedWatermark: PhotoWatermark = {
-      latitude: -7.9568,
-      longitude: 112.6145,
-      timestampFormatted: new Date().toLocaleDateString('id-ID', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }) + ' WIB',
-      locationLabel: 'Klojen, Kota Malang (GPS Verified)',
-    };
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [pendingGPS, setPendingGPS] = useState<GPSData | null>(null);
 
-    setPhotoUri(simulatedUri);
-    setWatermark(simulatedWatermark);
+  /**
+   * Meminta izin kamera dan GPS saat fitur digunakan.
+   */
+  const handleOpenCamera = async () => {
+    try {
+      if (!cameraPermission?.granted) {
+        const permission = await requestCameraPermission();
+
+        if (!permission.granted) {
+          Alert.alert(
+            'Izin Kamera Ditolak',
+            'Aktifkan izin kamera melalui pengaturan aplikasi untuk mengambil foto.',
+          );
+          return;
+        }
+      }
+
+      const location = await getCurrentGPSLocation();
+
+      let locationLabel = 'Lokasi GPS terdeteksi';
+
+      try {
+        const addresses = await Location.reverseGeocodeAsync({
+          latitude: location.coords.latitude,
+          longitude: location.coords.longitude,
+        });
+
+        const address = addresses[0];
+
+        if (address) {
+          locationLabel = [
+            address.district,
+            address.city ?? address.subregion,
+          ]
+            .filter(Boolean)
+            .join(', ') || locationLabel;
+        }
+      } catch {
+        // GPS tetap dapat digunakan meskipun reverse geocoding gagal.
+      }
+
+      setPendingGPS({
+        latitude: location.coords.latitude,
+        longitude: location.coords.longitude,
+        locationLabel,
+      });
+
+      setCameraOpen(true);
+    } catch (error) {
+      Alert.alert(
+        'Lokasi Tidak Tersedia',
+        error instanceof Error
+          ? error.message
+          : 'Gagal mendapatkan lokasi GPS.',
+      );
+    }
+  };
+
+  /**
+   * Mengambil foto asli dari kamera perangkat.
+   */
+  const handleCapturePhoto = async () => {
+    if (!cameraRef.current || !pendingGPS) {
+      return;
+    }
+
+    try {
+      setCapturing(true);
+
+      const capturedPhoto =
+        await cameraRef.current.takePictureAsync({
+          quality: 0.85,
+          skipProcessing: false,
+        });
+
+      if (!capturedPhoto?.uri) {
+        throw new Error('Foto gagal diambil');
+      }
+
+      const savedUri = await saveVaultFile(
+        capturedPhoto.uri,
+        `report-${Date.now()}.jpg`,
+      );
+
+      const currentTime = new Date();
+
+      const photoWatermark: PhotoWatermark = {
+        latitude: pendingGPS.latitude,
+        longitude: pendingGPS.longitude,
+        timestampFormatted:
+          currentTime.toLocaleString('id-ID', {
+            timeZone: 'Asia/Jakarta',
+          }) + ' WIB',
+        locationLabel: pendingGPS.locationLabel,
+      };
+
+      setPhotoUri(savedUri);
+      setWatermark(photoWatermark);
+      setCameraOpen(false);
+    } catch (error) {
+      Alert.alert(
+        'Gagal Mengambil Foto',
+        error instanceof Error
+          ? error.message
+          : 'Terjadi kesalahan saat menyimpan foto.',
+      );
+    } finally {
+      setCapturing(false);
+    }
   };
 
   const handleRemovePhoto = () => {
@@ -75,10 +184,11 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
       setTitleError('Judul laporan tidak boleh kosong');
       return;
     }
+
     setTitleError('');
 
     onSubmitReport({
-      title,
+      title: title.trim(),
       category,
       urgency: 'high',
       description,
@@ -86,23 +196,37 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
       watermark,
     });
 
-    // Reset form
     setTitle('');
     setDescription('');
     setPhotoUri(null);
     setWatermark(null);
+    setCategory('infrastructure');
     onClose();
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
-      <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-        {/* Header Modal */}
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent={false}
+      onRequestClose={onClose}
+    >
+      <View
+        style={[
+          styles.root,
+          {
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Buat Laporan Baru</Text>
+          <Text style={styles.headerTitle}>
+            Buat Laporan Baru
+          </Text>
+
           <Pressable
             onPress={onClose}
-            accessible={true}
             accessibilityRole="button"
             accessibilityLabel="Tutup formulir laporan"
             style={styles.closeButton}
@@ -116,7 +240,6 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
           style={styles.keyboardView}
         >
           <ScrollView contentContainerStyle={styles.scrollContent}>
-            {/* Input Judul Laporan */}
             <FormInput
               label="Judul Laporan / Kejadian *"
               placeholder="Contoh: Jalan Ambles di Simpang Lima"
@@ -128,32 +251,30 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
               error={titleError}
             />
 
-            {/* Pilihan Kategori Bencana/Infrastruktur */}
-            <CategoryPicker selectedCategory={category} onSelectCategory={setCategory} />
+            <CategoryPicker
+              selectedCategory={category}
+              onSelectCategory={setCategory}
+            />
 
-            {/* Input Deskripsi Rinci */}
             <FormInput
               label="Deskripsi Kejadian"
-              placeholder="Jelaskan kondisi di lokasi, tingkat bahaya, dan dampaknya bagi warga sekitar..."
+              placeholder="Jelaskan kondisi di lokasi dan dampaknya..."
               value={description}
               onChangeText={setDescription}
-              multiline={true}
+              multiline
               numberOfLines={4}
               style={styles.textArea}
             />
 
-            {/* Area Pratinjau Foto Bukti Lapangan & Watermark */}
             <WatermarkPreview
               photoUri={photoUri}
               watermark={watermark}
-              onCapturePress={handleSimulateCapturePhoto}
+              onCapturePress={handleOpenCamera}
               onRemovePhoto={handleRemovePhoto}
             />
 
-            {/* Tombol Simpan & Kirim Laporan */}
             <Pressable
               onPress={handleSubmit}
-              accessible={true}
               accessibilityRole="button"
               accessibilityLabel="Kirim laporan warga"
               style={({ pressed }) => [
@@ -161,10 +282,59 @@ export const CreateReportModal: React.FC<CreateReportModalProps> = ({
                 pressed && styles.submitButtonPressed,
               ]}
             >
-              <Text style={styles.submitText}>Simpan & Terbitkan Laporan</Text>
+              <Text style={styles.submitText}>
+                Simpan & Terbitkan Laporan
+              </Text>
             </Pressable>
           </ScrollView>
         </KeyboardAvoidingView>
+
+        {/* Kamera perangkat */}
+        {cameraOpen && (
+          <View style={styles.cameraScreen}>
+            <CameraView
+              ref={cameraRef}
+              style={styles.camera}
+              facing="back"
+            />
+
+            <View style={styles.cameraHeader}>
+              <Text style={styles.cameraTitle}>
+                Ambil Foto Bukti
+              </Text>
+
+              <Pressable
+                onPress={() => setCameraOpen(false)}
+                style={styles.cameraClose}
+              >
+                <Text style={styles.cameraCloseText}>✕</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.cameraFooter}>
+              <Text style={styles.gpsInfo}>
+                GPS: {pendingGPS?.latitude.toFixed(6)},{' '}
+                {pendingGPS?.longitude.toFixed(6)}
+              </Text>
+
+              <Pressable
+                onPress={handleCapturePhoto}
+                disabled={capturing}
+                style={styles.captureButton}
+              >
+                {capturing ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <View style={styles.captureInner} />
+                )}
+              </Pressable>
+
+              <Text style={styles.captureHint}>
+                Tekan untuk mengambil foto
+              </Text>
+            </View>
+          </View>
+        )}
       </View>
     </Modal>
   );
@@ -228,5 +398,74 @@ const styles = StyleSheet.create({
   submitText: {
     ...typography.sectionTitle,
     color: colors.textInverse,
+  },
+  cameraScreen: {
+...StyleSheet.absoluteFill,
+    backgroundColor: '#000000',
+    zIndex: 20,
+  },
+  camera: {
+    flex: 1,
+  },
+  cameraHeader: {
+    position: 'absolute',
+    top: 16,
+    left: 20,
+    right: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cameraTitle: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  cameraClose: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cameraCloseText: {
+    color: '#FFFFFF',
+    fontSize: 22,
+  },
+  cameraFooter: {
+    position: 'absolute',
+    bottom: 35,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  gpsInfo: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    marginBottom: 18,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    padding: 8,
+    borderRadius: 8,
+  },
+  captureButton: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    borderWidth: 5,
+    borderColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  captureInner: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: '#FFFFFF',
+  },
+  captureHint: {
+    color: '#FFFFFF',
+    marginTop: 12,
+    fontSize: 12,
   },
 });

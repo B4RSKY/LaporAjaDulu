@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "LaporAjaDulu",
@@ -27,6 +28,13 @@
         "expo-location",
         {
           "locationAlwaysAndWhenInUsePermission": "Aplikasi LaporAjaDulu membutuhkan akses lokasi untuk menampilkan laporan infrastruktur dan bencana di sekitar Anda."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "LaporAjaDulu membutuhkan akses kamera untuk mengambil foto bukti laporan.",
+          "recordAudioAndroid": false
         }
       ],
       "expo-secure-store"
